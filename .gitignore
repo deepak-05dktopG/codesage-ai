@@ -1,1 +1,12 @@
+# Environment & secrets
 .env
+.venv/
+
+# Generated data
+repos/
+chroma_db/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/

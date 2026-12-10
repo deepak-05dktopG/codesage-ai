@@ -1,5 +1,5 @@
 # Claude Instructions: codesage-ai
-
+ 
 ## Project overview
 codesage-ai is an AI-driven code assistant. Given a user request (new feature or issue fix), it:
 1. Indexes a GitHub repository into a vector database (ChromaDB).
@@ -17,6 +17,12 @@ Developer context: Windows, fresher-friendly code, step-by-step and easy to veri
 - GitPython and PyGithub for clone, branch and pull request
 - pytest for tests
 
+## Setup notes (Windows)
+- Cloned repos can exceed the 260-character path limit. Enable long paths before cloning:
+  `git config --global core.longpaths true`
+- The LLM provider and model come from `.env` and are read in `app/config.py`. `app/llm.py` must stay provider-agnostic.
+- Detailed edge-case rules live in `.claude/rules/` (indexing, retrieval, safe diff application). Follow them for those modules.
+
 ## Folder structure
 - `app/main.py`: FastAPI endpoints only. No business logic.
 - `app/config.py`: reads settings from `.env`.
@@ -27,17 +33,21 @@ Developer context: Windows, fresher-friendly code, step-by-step and easy to veri
 - `app/workflow.py`: plan, edit, test, pull request flow.
 - `app/github_client.py`: branch and pull request operations.
 - `app/llm.py`: all LLM calls.
-- `tests/`: pytest tests.
+- `tests/`: pytest tests.     
 - `repos/`: cloned target repos (git-ignored).
 - `chroma_db/`: vector data (git-ignored).
 
+
 ## Core design rules
 - Retrieval must stay behind one function: `search(query: str, k: int) -> list[dict]`. Other modules never call ChromaDB directly. This lets us swap the vector DB later (pgvector, Qdrant).
-- Chunk code by function or class using tree-sitter. Do not use fixed-size splitting, except as a fallback for unsupported languages.
+- Chunk code by function or class using tree-sitter. Fixed-size splitting is a fallback for unsupported languages and for files tree-sitter fails to parse (log a warning).
+- Split chunks that exceed the embedding model's input limit into overlapping pieces, keeping the parent chunk ID in each piece's metadata.
+- Re-indexing upserts chunk metadata (line numbers may change for the same content hash); it never silently skips existing IDs.
 - Every chunk stores: `id` (hash of content), `text` (the code), and metadata: `file`, `name`, `language`, `start_line`, `end_line`.
 - Prefix each chunk's text with a short context header (file path, class name) before embedding.
 - Use the content hash as the chunk ID so unchanged code is never re-embedded.
-- Use hybrid retrieval: vector search plus keyword search for exact names.
+- Use hybrid retrieval: vector search plus keyword search for exact names. `k` is the total number of fused results, not per method.
+- Prefer whole-function replacement by stored line range over fuzzy unified diffs; if a unified diff is used, validate with `git apply --check` first, and count each failed regeneration toward the 3-retry limit.
 - The LLM receives retrieved code text, never raw vectors.
 - Before editing, always read the full target files, not only the retrieved chunks.
 - Generate small diffs. Never rewrite whole files.
@@ -52,12 +62,13 @@ Developer context: Windows, fresher-friendly code, step-by-step and easy to veri
 - Add a one-line docstring to each function explaining what it does and why.
 - Use clear names: `chunk_file`, `index_repo`, `search`.
 - Use `pathlib` for paths (Windows-safe). Do not hardcode `/` or `\`.
-- Open files with `encoding="utf-8", errors="ignore"`.
+- Open files with `encoding="utf-8", errors="ignore"`, in text mode, splitting on `"\n"` only so chunk line numbers stay consistent.
 - Handle errors with specific exceptions and clear messages. No bare `except:`.
 - Use the `logging` module, not `print`, in application code.
 - Validate API input with Pydantic models.
 
 ## Security
+
 - Never hardcode secrets, tokens or API keys. Read them from `.env` through `app/config.py`.
 - Never commit `.env`. Keep `.env.example` updated with variable names only.
 - Do not log secrets or full source files.

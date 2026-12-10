@@ -5,7 +5,13 @@ description: Use before committing changes to audit diffs against codesage-ai co
 
 # Pre-Commit Rule Audit
 
-Inspect `git diff` (or the newly written code) against these checks:
+Inspect the current changes against these checks. What to inspect depends on the situation:
+
+- **Staged changes:** `git diff --cached`
+- **Unstaged changes:** `git diff`
+- **New untracked files:** read them directly (`git status` lists them; they do not appear in `git diff`).
+- **No diff at all:** review the files the user names in the request.
+
 
 - [ ] **Architecture:** No `chromadb` imports outside `app/store.py`; no business logic inside `app/main.py`.
 - [ ] **Windows Safety:** `pathlib.Path` used instead of hardcoded `/` or `\`; file reads specify `encoding="utf-8", errors="ignore"`.
