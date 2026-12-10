@@ -1,4 +1,4 @@
-# Copilot Instructions: codesage-ai
+# Claude Instructions: codesage-ai
 
 ## Project overview
 codesage-ai is an AI-driven code assistant. Given a user request (new feature or issue fix), it:
