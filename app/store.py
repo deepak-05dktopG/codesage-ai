@@ -27,17 +27,18 @@ def get_collection() -> Any:
 
 
 def add_chunks(chunks: list[dict[str, Any]]) -> int:
-    """Upsert chunks by content-hash id; returns how many were written."""
+    """Upsert chunks by content-hash id, deduplicating identical content; returns how many were written."""
     if not chunks:
         return 0
+    by_id: dict[str, dict[str, Any]] = {c["id"]: c for c in chunks}
     collection = get_collection()
     collection.upsert(
-        ids=[c["id"] for c in chunks],
-        documents=[c["text"] for c in chunks],
-        metadatas=[{k: c[k] for k in ("file", "name", "language", "start_line", "end_line", "parent_id") if c.get(k) is not None} for c in chunks],
+        ids=list(by_id),
+        documents=[c["text"] for c in by_id.values()],
+        metadatas=[{k: c[k] for k in ("file", "name", "language", "start_line", "end_line", "parent_id") if c.get(k) is not None} for c in by_id.values()],
     )
-    logger.info("Upserted %d chunks into %s", len(chunks), COLLECTION_NAME)
-    return len(chunks)
+    logger.info("Upserted %d chunks into %s", len(by_id), COLLECTION_NAME)
+    return len(by_id)
 
 
 def count() -> int:
