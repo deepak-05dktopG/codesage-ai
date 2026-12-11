@@ -2,6 +2,8 @@
 
 import logging
 import subprocess
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +11,8 @@ from git import Repo
 from git.exc import GitCommandError
 
 from app.config import settings
+from app.github_client import create_pull_request, push_branch
+from app.indexer import iter_indexable_files
 from app.llm import generate_change
 from app.retriever import search
 
@@ -30,22 +34,84 @@ def run_task(repo_url: str, repo_id: str, task: str) -> dict[str, Any]:
     repo_path = (settings.repos_dir / repo_id).resolve()
     if not (repo_path / ".git").exists():
         raise WorkflowError(f"Repo {repo_id} is not cloned/indexed yet; call /index first.")
-    chunks = search(task, k=5)
+    chunks = search(task, k=5, repo_id=repo_id)
     if not chunks:
         raise WorkflowError(f"No relevant code found for task: {task[:80]}")
-    branch = f"feature/agent-{abs(hash(task)) % 10000}"
+    branch = f"feature/agent-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
     errors: list[str] = []
+    repo_map = _build_repo_map(repo_path)
     for attempt in range(1, MAX_RETRIES + 1):
-        result = generate_change(task + ("\nPrevious attempt failed:\n" + "\n".join(errors) if errors else ""), chunks)
+        result = generate_change(task, chunks, previous_errors=errors, repo_map=repo_map)
         logger.info("Attempt %d plan: %s", attempt, result["plan"][:200])
-        apply_change(repo_path, repo_path / "README", 1, 1, result["change"], branch)  # placeholder target until real LLM diffs land
+        try:
+            if result["mode"] == "create":
+                _create_file(repo_path, result["target_file"], result["new_code"], branch)
+            else:
+                target = repo_path / result["target_file"]
+                apply_change(repo_path, target, result["start_line"], result["end_line"], result["new_code"], branch)
+        except WorkflowError as exc:
+            errors.append(f"apply failed: {exc}")
+            logger.warning("Attempt %d failed to apply: %s", attempt, exc)
+            continue
         try:
             output = run_tests(repo_path)
-            return {"branch": branch, "attempt": attempt, "plan": result["plan"], "tests": "passed", "output": output[-2000:]}
+            if not _branch_has_commits(repo_path, branch):
+                raise WorkflowError("No new commits were produced on the branch; nothing to open a PR for.")
+            push_branch(repo_path, branch, repo_url)
+            pr_url = create_pull_request(repo_url, branch, f"Agent: {task[:60]}", f"Automated change by codesage-ai.\n\nPlan:\n{result['plan']}\n\nPlease review.")
+            return {"branch": branch, "attempt": attempt, "plan": result["plan"], "tests": "passed", "pull_request": pr_url}
         except TestFailure as exc:
             errors.append(str(exc))
             logger.warning("Attempt %d failed tests: %s", attempt, str(exc)[:200])
-    return {"branch": branch, "attempt": MAX_RETRIES, "plan": result["plan"], "tests": "failed", "output": errors[-1][-2000:]}
+    return {"branch": branch, "attempt": MAX_RETRIES, "plan": result.get("plan", ""), "tests": "failed", "output": errors[-1][-2000:] if errors else "unknown"}
+
+
+def _branch_has_commits(repo_path: Path, branch_name: str) -> bool:
+    """Check that the branch has at least one commit not present on the remote default branch."""
+    repo = Repo(repo_path.resolve())
+    remote_ref = f"origin/{repo.active_branch.name}"  # the default branch the clone started on
+    try:
+        count = repo.git.rev_list(f"{remote_ref}..{branch_name}", "--count")
+    except GitCommandError:
+        return True  # cannot compare; let GitHub decide
+    return count != "0"
+
+
+def _build_repo_map(repo_path: Path, limit: int = 200) -> list[str]:
+    """List repo files (relative paths + line counts) so the LLM can choose real targets, including new ones."""
+    entries: list[str] = []
+    for path in iter_indexable_files(repo_path):
+        try:
+            relative = path.relative_to(repo_path).as_posix()
+            line_count = len(path.read_text(encoding="utf-8", errors="ignore").split("\n"))
+        except (OSError, ValueError):
+            continue
+        entries.append(f"{relative} ({line_count} lines)")
+        if len(entries) >= limit:
+            break
+    return entries
+
+
+def _create_file(repo_path: Path, relative_path: str, content: str, branch_name: str) -> str:
+    """Write a brand-new file and commit it on the agent branch; refuses to overwrite existing files."""
+    repo = Repo(repo_path.resolve())
+    target = (repo_path / relative_path).resolve()
+    if not target.is_relative_to(repo_path):
+        raise WorkflowError(f"Refusing to create file outside the repo: {relative_path}")
+    if target.exists():
+        raise WorkflowError(f"Cannot create {relative_path}: it already exists (use edit mode).")
+    if repo.is_dirty(untracked_files=False):
+        raise WorkflowError(f"Repo at {repo_path} has uncommitted changes; refusing to create files on top.")
+    if branch_name not in [h.name for h in repo.heads]:
+        repo.git.checkout("-b", branch_name)
+    else:
+        repo.git.checkout(branch_name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content.rstrip("\n") + "\n", encoding="utf-8")
+    repo.git.add(target.relative_to(repo.working_dir).as_posix())
+    repo.git.commit("-m", f"feat: create {relative_path}")
+    logger.info("Created new file %s on branch %s", relative_path, branch_name)
+    return branch_name
 
 
 def run_tests(repo_path: Path) -> str:

@@ -2,6 +2,7 @@ fastapi
 uvicorn[standard]
 pydantic-settings
 python-dotenv
+httpx
 chromadb
 tree-sitter
 tree-sitter-language-pack

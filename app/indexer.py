@@ -1,13 +1,14 @@
 """Indexing pipeline: clones a GitHub repo, chunks its source files and stores them."""
 
+import hashlib
 import logging
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from git import Repo
 from git.exc import GitCommandError, InvalidGitRepositoryError, NoSuchPathError
 
-from app.chunker import SUPPORTED_LANGUAGES, chunk_file
+from app.chunker import SUPPORTED_LANGUAGES, chunk_file, is_text_file
 from app.config import settings
 from app.store import add_chunks
 
@@ -29,16 +30,40 @@ def index_repo(repo_url: str, repo_id: str) -> int:
     total = 0
     for file_path in _iter_source_files(repo_path):
         language = SUPPORTED_LANGUAGES.get(file_path.suffix)
-        if not language:
+        if not language and not is_text_file(file_path):
             logger.warning("Unsupported language for %s, using fixed-size fallback", file_path)
         try:
-            chunks = chunk_file(file_path, language or file_path.suffix.lstrip(".") or "text")
+            chunks = chunk_file(file_path, language or "text")
         except Exception as exc:
             logger.warning("Skipping %s: chunking failed: %s", file_path, exc)
             continue
+        for chunk in chunks:
+            chunk["repo_id"] = repo_id
         total += add_chunks(chunks)
+        summary = _file_summary_chunk(file_path, repo_path)
+        if summary:
+            summary["repo_id"] = repo_id
+            total += add_chunks([summary])
     logger.info("Indexed repo %s: %d chunks stored", repo_id, total)
     return total
+
+
+def _file_summary_chunk(file_path: Path, repo_path: Path) -> dict[str, Any] | None:
+    """Build one small 'repo map' chunk per file (path + first lines) so the LLM can discover any file."""
+    try:
+        relative = file_path.relative_to(repo_path).as_posix()
+        lines = file_path.read_text(encoding="utf-8", errors="ignore").split("\n")
+    except (OSError, ValueError):
+        return None
+    preview = "\n".join(lines[:20])[:800]
+    text = f"File listing entry: {relative} ({len(lines)} lines). First lines:\n{preview}"
+    chunk_id = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return {"id": chunk_id, "parent_id": None, "text": text, "file": relative, "name": file_path.name, "language": "map", "start_line": 1, "end_line": min(20, len(lines))}
+
+
+def iter_indexable_files(repo_path: Path):
+    """Public alias: yield every file in the repo that passes the exclusion rules."""
+    return _iter_source_files(repo_path)
 
 
 def _iter_source_files(repo_path: Path):

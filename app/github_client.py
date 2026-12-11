@@ -36,6 +36,9 @@ def create_pull_request(repo_url: str, branch_name: str, title: str, body: str) 
     try:
         gh = Github(settings.github_token)
         repo = gh.get_repo(_repo_slug(repo_url))
+        comparison = repo.compare(repo.default_branch, branch_name)
+        if comparison.total_commits == 0:
+            raise GitHubError(f"Branch {branch_name} has no commits ahead of {repo.default_branch}; nothing to review.")
         pr = repo.create_pull(title=title, body=body, head=branch_name, base=repo.default_branch)
     except GithubException as exc:
         raise GitHubError(f"Failed to create pull request: {exc.data}") from exc

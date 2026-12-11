@@ -31,10 +31,21 @@ DEFINITION_TYPES = {"function_definition", "function_declaration", "method_defin
 MAX_CHUNK_CHARS = 6000
 OVERLAP_CHARS = 200
 
+# Non-code files worth indexing as plain text chunks (docs, configs, metadata).
+TEXT_SUFFIXES = {".md", ".rst", ".txt", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".json", ".csv", ".env.example", ".dockerfile", ".cfg"}
+TEXT_NAMES = {"dockerfile", "makefile", "license", "readme", "contributing", "changelog"}
+
+
+def is_text_file(file_path: Path) -> bool:
+    """Return True for documentation/config files that should be chunked as plain text."""
+    return file_path.suffix.lower() in TEXT_SUFFIXES or file_path.stem.lower() in TEXT_NAMES
+
 
 def chunk_file(file_path: Path, language: str) -> list[dict[str, Any]]:
-    """Split one source file into function/class chunks (metadata only, no embedding here)."""
+    """Split one source file into function/class chunks, or text chunks for docs/configs."""
     text = _read_text(file_path)
+    if is_text_file(file_path):
+        return _fixed_size_chunks(text, file_path, "text")
     try:
         parser = Parser(get_language(language))
     except Exception as exc:

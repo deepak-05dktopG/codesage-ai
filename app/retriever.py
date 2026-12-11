@@ -15,14 +15,15 @@ class RetrieverError(Exception):
     """Raised when a search query fails."""
 
 
-def search(query: str, k: int = 5) -> list[dict[str, Any]]:
+def search(query: str, k: int = 5, repo_id: str | None = None) -> list[dict[str, Any]]:
     """Return the top-k chunks matching the query after fusing vector and keyword results (k = total)."""
     if not query.strip():
         return []
     k = max(1, k)
+    where = {"repo_id": repo_id} if repo_id else None
     try:
-        vector_hits = _vector_search(query, k)
-        keyword_hits = _keyword_search(query, k)
+        vector_hits = _vector_search(query, k, where)
+        keyword_hits = _keyword_search(query, k, where)
         return _fuse(vector_hits, keyword_hits, k)
     except RetrieverError:
         raise
@@ -30,21 +31,21 @@ def search(query: str, k: int = 5) -> list[dict[str, Any]]:
         raise RetrieverError(f"Search failed for query '{query[:50]}': {exc}") from exc
 
 
-def _vector_search(query: str, k: int) -> list[dict[str, Any]]:
-    """Run a semantic similarity query and return hits with text, metadata and distance."""
-    result = get_collection().query(query_texts=[query], n_results=k, include=["documents", "metadatas", "distances"])
+def _vector_search(query: str, k: int, where: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Run a semantic similarity query, optionally scoped to one repo, and return hits."""
+    result = get_collection().query(query_texts=[query], n_results=k, where=where, include=["documents", "metadatas", "distances"])
     hits: list[dict[str, Any]] = []
     for chunk_id, text, metadata, distance in zip(result["ids"][0], result["documents"][0], result["metadatas"][0], result["distances"][0]):
         hits.append({"id": chunk_id, "text": text, "distance": distance, **metadata})
     return hits
 
 
-def _keyword_search(query: str, k: int) -> list[dict[str, Any]]:
-    """Find chunks whose text contains the query's exact terms, scored by how many terms match."""
+def _keyword_search(query: str, k: int, where: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Find chunks whose text contains the query's exact terms, optionally scoped to one repo."""
     terms = [t for t in query.replace("(", " ").replace(")", " ").split() if len(t) >= 3]
     if not terms:
         return []
-    result = get_collection().get(include=["documents", "metadatas"])
+    result = get_collection().get(where=where, include=["documents", "metadatas"])
     hits: list[dict[str, Any]] = []
     for chunk_id, text, metadata in zip(result["ids"], result["documents"], result["metadatas"]):
         matched = sum(1 for term in terms if term.lower() in text.lower())
