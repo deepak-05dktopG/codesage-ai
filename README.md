@@ -14,14 +14,15 @@ Most AI coding agents read files live and explore with grep. codesage-ai indexes
 
 | Test | codesage-ai (vector RAG) | Agent without vector DB (reads/greps live) |
 |---|---|---|
-| "Add pagination to the users endpoint" on a 500-file repo | One retrieval, one LLM call. Finds the right files even though "pagination" appears nowhere in their names | Many exploration round trips; often misses the serializer and touches only the route |
-| "Find where we validate JWT tokens and add expiry logging" | Semantic search finds the auth module even if no file or function mentions "jwt" | Depends on grep keywords; fails if the code says `verify_credentials()` |
-| Cost per task on a large repo | Low: a few thousand tokens in one call | High: 5 to 15 exploration calls, context resent each time |
-| Free-tier usability (Groq/OpenRouter limits) | Comfortable: 1 to 3 LLM calls per task | Burns the daily quota on file exploration, often without finishing |
-| Line numbers are always current | No: the index is a snapshot, re-index after upstream changes | Yes: reads the live file at task time |
-| Cross-file changes (edit caller and callee) | Weak on its own; retrieval picks one target at a time | Strong: the agent can follow references across files |
-| Setup before the first useful task | Required: clone, chunk, embed (minutes) | None |
-| Small repo, one quick fix | Overkill: indexing is not worth it | Better: just read the files |
+| Find the right files on a 500-file repo ("add pagination to the users endpoint") | **1 search + 1 LLM call**, finds files even when the words aren't in their names | **5 to 15 exploration calls**, often misses files whose names don't match |
+| Semantic queries ("find where JWT tokens are validated") | **Found**, even if the code says `verify_credentials()` | **Missed**, grep needs literal keywords |
+| LLM calls per task | **1 to 3** | **5 to 15** |
+| Cost per task (large repo) | **Low** (~$0.02 paid / free tier OK) | **10 to 30x higher** (context resent every step) |
+| Free-tier (Groq/OpenRouter) daily quota | **Comfortable**, tasks finish within limits | **Burned** on exploration, tasks may not finish |
+| Line numbers always current | **No**, index is a snapshot, needs re-index | **Yes**, reads live files |
+| Cross-file changes (caller + callee together) | **Weak**, one target at a time | **Strong**, follows references across files |
+| Setup before first task | **Minutes** (clone, chunk, embed) | **None** |
+| Best fit | **Many tasks on the same repo** | **One-off fixes on small repos** |
 
 In short: RAG pays once at index time to make every future task cheap and semantic. That wins when users ask many tasks against the same repo, which is exactly what this product is for. The live-read approach wins for one-off fixes on small repos.
 
