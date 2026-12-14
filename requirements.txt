@@ -11,7 +11,7 @@ GitPython
 PyGithub
 pytest
 
-//REMOVE THIS WHILE INSTALL
+//REMOVE THESE WHILE INSTALL
 fastapi: ~2–5 MB
 uvicorn[standard]: ~5–15 MB
 pydantic-settings: ~1–2 MB

@@ -29,10 +29,21 @@ def test_chunk_ids_are_content_hashes():
     assert len(ids) == len(chunks)  # all distinct within a file
 
 
-def test_empty_python_file_returns_fallback_chunk():
-    """An empty file still yields one fallback chunk rather than crashing."""
-    chunks = chunk_file(FIXTURES / "empty_module.py", "python")
-    assert len(chunks) >= 1
+def test_empty_python_file_yields_no_chunks():
+    """A truly empty file yields zero chunks (nothing to embed); content without definitions still chunks."""
+    assert chunk_file(FIXTURES / "empty_module.py", "python") == []
+
+
+def test_content_without_definitions_still_chunks():
+    """A Python file with content but no functions/classes gets one fallback chunk, so it stays searchable."""
+    fixture = FIXTURES / "no_definitions.py"
+    fixture.write_text("# only comments and module-level constants\nVERSION = '1.0'\n", encoding="utf-8")
+    try:
+        chunks = chunk_file(fixture, "python")
+        assert len(chunks) == 1
+        assert "VERSION" in chunks[0]["text"]
+    finally:
+        fixture.unlink(missing_ok=True)
 
 
 def test_markdown_is_chunked_as_text():
