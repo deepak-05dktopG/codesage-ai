@@ -65,3 +65,21 @@ def delete_repo_chunks(repo_id: str) -> int:
     collection.delete(ids=ids)
     logger.info("Deleted %d chunks for repo %s", len(ids), repo_id)
     return len(ids)
+
+
+def get_repo_chunk_index(repo_id: str) -> dict[str, list[str]]:
+    """Return {file_path: [chunk_ids]} for one repository, used to detect stale chunks on re-index."""
+    result = get_collection().get(where={"repo_id": repo_id}, include=["metadatas"])
+    index: dict[str, list[str]] = {}
+    for chunk_id, metadata in zip(result["ids"], result["metadatas"]):
+        index.setdefault(metadata.get("file", ""), []).append(chunk_id)
+    return index
+
+
+def delete_ids(chunk_ids: list[str]) -> int:
+    """Delete specific chunks by id; returns how many were removed."""
+    if not chunk_ids:
+        return 0
+    get_collection().delete(ids=chunk_ids)
+    logger.info("Deleted %d stale chunks", len(chunk_ids))
+    return len(chunk_ids)

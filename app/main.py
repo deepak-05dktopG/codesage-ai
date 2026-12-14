@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.github_client import GitHubError
 from app.indexer import IndexerError, index_repo, unindex_repo
+from app.llm import LLMError
 from app.retriever import RetrieverError, search
 from app.workflow import WorkflowError, run_task
 
@@ -35,7 +36,7 @@ def health() -> dict[str, str]:
     """Return service status so callers (and Swagger) can verify the app is up."""
     return {"status": "ok"}
 
-
+ 
 @app.post("/index", status_code=201)
 def index(request: IndexRequest) -> dict[str, object]:
     """Clone and index a repository; returns the number of chunks stored."""
@@ -78,9 +79,9 @@ def search_code(
 
 @app.post("/tasks", status_code=201)
 def create_task(request: TaskRequest) -> dict[str, object]:
-    """Run the agent loop (plan, apply, test, PR) for a task on an indexed repo."""
+    """Run the agent loop for a task: scaffold mode for from-scratch builds, edit mode for changes to indexed code."""
     try:
         return run_task(request.repo_url, request.repo_id, request.task)
-    except (WorkflowError, GitHubError) as exc:
+    except (WorkflowError, GitHubError, LLMError) as exc:
         logger.error("Task endpoint failed: %s", exc)
         raise HTTPException(status_code=400, detail=str(exc)) from exc

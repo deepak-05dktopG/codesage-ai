@@ -12,13 +12,14 @@ from git.exc import GitCommandError
 
 from app.config import settings
 from app.github_client import create_pull_request, push_branch
-from app.indexer import iter_indexable_files
-from app.llm import generate_change
+from app.indexer import clone_repo, iter_indexable_files
+from app.llm import LLMError, generate_change, generate_file, plan_scaffold
 from app.retriever import search
 
 logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 3
+MAX_SCAFFOLD_FILES = 15
 
 
 class WorkflowError(Exception):
@@ -29,28 +30,90 @@ class TestFailure(Exception):
     """Raised when the target repo's tests fail; carries the output for the LLM retry."""
 
 
+def run_scaffold(repo_url: str, repo_id: str, task: str) -> dict[str, Any]:
+    """Generate a set of new files for a from-scratch task and deliver them as a pull request."""
+    repo_path = clone_repo(repo_url, repo_id)
+    _reset_to_default(repo_path)
+    if not _repo_has_commit(repo_path):
+        raise WorkflowError("The target repository is completely empty; add at least one commit (e.g. a README) on GitHub before scaffolding.")
+    plan = plan_scaffold(task)
+    if len(plan["files"]) > MAX_SCAFFOLD_FILES:
+        plan["files"] = plan["files"][:MAX_SCAFFOLD_FILES]
+    logger.info("Scaffold plan: %s (%d files)", plan["summary"][:120], len(plan["files"]))
+    branch = f"feature/scaffold-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
+    repo = Repo(repo_path.resolve())
+    if repo.active_branch.name != branch:
+        if branch not in [h.name for h in repo.heads]:
+            repo.git.checkout("-b", branch)
+        else:
+            repo.git.checkout(branch)
+    written: list[str] = []
+    for i, entry in enumerate(plan["files"], 1):
+        try:
+            content = generate_file(task, entry["path"], entry["purpose"], plan["summary"], written)
+            _create_file(repo_path, entry["path"], content, branch)
+            written.append(f"{entry['path']} - {entry['purpose']}")
+            logger.info("Scaffolded %d/%d: %s", i, len(plan["files"]), entry["path"])
+        except (WorkflowError, LLMError) as exc:
+            logger.warning("Skipped %s: %s", entry["path"], exc)
+    if not written:
+        raise WorkflowError("Scaffold failed: no files could be generated.")
+    output = run_tests(repo_path)
+    push_branch(repo_path, branch, repo_url)
+    pr_body = f"Automated scaffold by codesage-ai.\n\nTask: {task}\n\nProject summary:\n{plan['summary']}\n\nFiles created:\n" + "\n".join(f"- {p}" for p in written)
+    pr_url = create_pull_request(repo_url, branch, f"Scaffold: {task[:60]}", pr_body)
+    return {"branch": branch, "files_created": len(written), "plan": plan["summary"], "tests": output, "pull_request": pr_url}
+
+
+def _reset_to_default(repo_path: Path) -> None:
+    """Ensure the clone sits clean on the remote default branch before scaffolding."""
+    repo = Repo(repo_path.resolve())
+    default = repo.remote("origin").refs.HEAD.reference.remote_head
+    repo.git.fetch("--all", "--prune")
+    repo.git.checkout(default)
+    repo.git.reset("--hard", f"origin/{default}")
+
+
+def _repo_has_commit(repo_path: Path) -> bool:
+    """Check the repo has at least one commit; git cannot branch from an empty repository."""
+    try:
+        Repo(repo_path.resolve()).git.rev_parse("HEAD", verify=True)
+        return True
+    except GitCommandError:
+        return False
+
+
 def run_task(repo_url: str, repo_id: str, task: str) -> dict[str, Any]:
-    """Run the full loop: retrieve, plan, apply, test — retrying up to MAX_RETRIES on test failure."""
+    """Run the agent loop for a task: scaffold mode for from-scratch or unindexed repos, edit mode otherwise."""
     repo_path = (settings.repos_dir / repo_id).resolve()
     if not (repo_path / ".git").exists():
-        raise WorkflowError(f"Repo {repo_id} is not cloned/indexed yet; call /index first.")
+        logger.info("Repo %s is not cloned yet; cloning fresh for scaffold mode", repo_id)
+        return run_scaffold(repo_url, repo_id, task)
     chunks = search(task, k=5, repo_id=repo_id)
     if not chunks:
-        raise WorkflowError(f"No relevant code found for task: {task[:80]}")
+        logger.info("No indexed code relates to the task; routing to scaffold mode")
+        return run_scaffold(repo_url, repo_id, task)
     branch = f"feature/agent-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:4]}"
     errors: list[str] = []
-    repo_map = _build_repo_map(repo_path)
+    repo_map, repo_paths = _build_repo_map(repo_path)
     for attempt in range(1, MAX_RETRIES + 1):
-        result = generate_change(task, chunks, previous_errors=errors, repo_map=repo_map)
-        logger.info("Attempt %d plan: %s", attempt, result["plan"][:200])
         try:
-            if result["mode"] == "create":
-                _create_file(repo_path, result["target_file"], result["new_code"], branch)
-            elif result["mode"] == "delete":
-                _delete_file(repo_path, result["target_file"], branch)
-            else:
-                target = repo_path / result["target_file"]
-                apply_change(repo_path, target, result["start_line"], result["end_line"], result["new_code"], branch)
+            plan, changes = generate_change(task, chunks, previous_errors=errors, repo_map=repo_map, known_files=repo_paths)
+        except LLMError as exc:
+            errors.append(f"LLM planning failed: {exc}")
+            logger.warning("Attempt %d failed at planning: %s", attempt, exc)
+            continue
+        logger.info("Attempt %d plan: %s (%d change(s))", attempt, plan[:200], len(changes))
+        try:
+            for i, change in enumerate(changes, 1):
+                if change["mode"] == "create":
+                    _create_file(repo_path, change["target_file"], change["new_code"], branch)
+                elif change["mode"] == "delete":
+                    _delete_file(repo_path, change["target_file"], branch)
+                else:
+                    target = repo_path / change["target_file"]
+                    apply_change(repo_path, target, change["start_line"], change["end_line"], change["new_code"], branch)
+                logger.info("Change %d/%d applied: %s %s", i, len(changes), change["mode"], change["target_file"])
         except WorkflowError as exc:
             errors.append(f"apply failed: {exc}")
             logger.warning("Attempt %d failed to apply: %s", attempt, exc)
@@ -60,12 +123,15 @@ def run_task(repo_url: str, repo_id: str, task: str) -> dict[str, Any]:
             if not _branch_has_commits(repo_path, branch):
                 raise WorkflowError("No new commits were produced on the branch; nothing to open a PR for.")
             push_branch(repo_path, branch, repo_url)
-            pr_url = create_pull_request(repo_url, branch, f"Agent: {task[:60]}", f"Automated change by codesage-ai.\n\nPlan:\n{result['plan']}\n\nPlease review.")
-            return {"branch": branch, "attempt": attempt, "plan": result["plan"], "tests": "passed", "pull_request": pr_url}
+            pr_url = create_pull_request(repo_url, branch, f"Agent: {task[:60]}", f"Automated change by codesage-ai.\n\nPlan:\n{plan}\n\nPlease review.")
+            return {"branch": branch, "attempt": attempt, "plan": plan, "changes_applied": len(changes), "tests": "passed", "pull_request": pr_url}
         except TestFailure as exc:
             errors.append(str(exc))
             logger.warning("Attempt %d failed tests: %s", attempt, str(exc)[:200])
-    return {"branch": branch, "attempt": MAX_RETRIES, "plan": result.get("plan", ""), "tests": "failed", "output": errors[-1][-2000:] if errors else "unknown"}
+    plan_summary = errors[-1][-2000:] if errors else "unknown"
+    if "plan" in locals() and plan:
+        plan_summary = plan
+    return {"branch": branch, "attempt": MAX_RETRIES, "plan": plan_summary, "tests": "failed", "output": errors[-1][-2000:] if errors else "unknown"}
 
 
 def _branch_has_commits(repo_path: Path, branch_name: str) -> bool:
@@ -79,9 +145,10 @@ def _branch_has_commits(repo_path: Path, branch_name: str) -> bool:
     return count != "0"
 
 
-def _build_repo_map(repo_path: Path, limit: int = 200) -> list[str]:
-    """List repo files (relative paths + line counts) so the LLM can choose real targets, including new ones."""
+def _build_repo_map(repo_path: Path, limit: int = 200) -> tuple[list[str], set[str]]:
+    """Return (prompt listing with line counts, clean path set) so the LLM sees sizes and the validator matches exactly."""
     entries: list[str] = []
+    paths: set[str] = set()
     for path in iter_indexable_files(repo_path):
         try:
             relative = path.relative_to(repo_path).as_posix()
@@ -89,9 +156,10 @@ def _build_repo_map(repo_path: Path, limit: int = 200) -> list[str]:
         except (OSError, ValueError):
             continue
         entries.append(f"{relative} ({line_count} lines)")
+        paths.add(relative)
         if len(entries) >= limit:
             break
-    return entries
+    return entries, paths
 
 
 def _create_file(repo_path: Path, relative_path: str, content: str, branch_name: str) -> str:

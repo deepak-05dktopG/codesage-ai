@@ -11,7 +11,7 @@ from git.exc import GitCommandError, InvalidGitRepositoryError, NoSuchPathError
 
 from app.chunker import SUPPORTED_LANGUAGES, chunk_file, is_text_file
 from app.config import settings
-from app.store import add_chunks, delete_repo_chunks
+from app.store import add_chunks, delete_ids, delete_repo_chunks, get_repo_chunk_index
 
 logger = logging.getLogger(__name__)
 
@@ -25,11 +25,17 @@ class IndexerError(Exception):
     """Raised when cloning or indexing a repository fails."""
 
 
-def index_repo(repo_url: str, repo_id: str) -> int:
-    """Clone (or reuse) a repo, chunk every supported source file and store the chunks; returns total stored."""
+def index_repo(repo_url: str, repo_id: str, refresh: bool = True) -> int:
+    """Clone (or reuse) a repo, chunk every supported source file and store the chunks; prunes chunks of deleted files."""
     repo_path = clone_repo(repo_url, repo_id)
+    if refresh:
+        pull_latest(repo_path)
+    stale_index = get_repo_chunk_index(repo_id)  # {file: [chunk_ids]} snapshot before the walk
     total = 0
+    seen_files: set[str] = set()
     for file_path in _iter_source_files(repo_path):
+        relative = file_path.relative_to(repo_path).as_posix()
+        seen_files.add(relative)
         language = SUPPORTED_LANGUAGES.get(file_path.suffix)
         if not language and not is_text_file(file_path):
             logger.warning("Unsupported language for %s, using fixed-size fallback", file_path)
@@ -40,12 +46,17 @@ def index_repo(repo_url: str, repo_id: str) -> int:
             continue
         for chunk in chunks:
             chunk["repo_id"] = repo_id
-        total += add_chunks(chunks)
         summary = _file_summary_chunk(file_path, repo_path)
         if summary:
             summary["repo_id"] = repo_id
-            total += add_chunks([summary])
-    logger.info("Indexed repo %s: %d chunks stored", repo_id, total)
+            chunks.append(summary)
+        total += add_chunks(chunks)
+    ghosts: list[str] = []
+    for file_path, chunk_ids in stale_index.items():
+        if file_path not in seen_files:
+            ghosts.extend(chunk_ids)
+    pruned = delete_ids(ghosts)
+    logger.info("Indexed repo %s: %d chunks stored, %d stale chunks pruned", repo_id, total, pruned)
     return total
 
 
@@ -72,6 +83,16 @@ def _file_summary_chunk(file_path: Path, repo_path: Path) -> dict[str, Any] | No
     text = f"File listing entry: {relative} ({len(lines)} lines). First lines:\n{preview}"
     chunk_id = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return {"id": chunk_id, "parent_id": None, "text": text, "file": relative, "name": file_path.name, "language": "map", "start_line": 1, "end_line": min(20, len(lines))}
+
+
+def pull_latest(repo_path: Path) -> None:
+    """Update the local clone from the remote default branch so indexing reflects upstream merges."""
+    repo = Repo(repo_path.resolve())
+    default = repo.remote("origin").refs.HEAD.reference.remote_head  # e.g. 'main' or 'master'
+    repo.git.fetch("--all", "--prune")
+    repo.git.checkout(default)
+    repo.git.reset("--hard", f"origin/{default}")  # local clones are disposable; remote state is truth
+    logger.info("Reset %s to origin/%s", repo_path.name, default)
 
 
 def iter_indexable_files(repo_path: Path):
