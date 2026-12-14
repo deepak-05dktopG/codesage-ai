@@ -123,6 +123,8 @@ def _build_prompt(task: str, context_chunks: list[dict[str, Any]], previous_erro
 
 def _parse_change_response(raw: str, known_files: set[str]) -> list[dict[str, Any]]:
     """Parse and validate the LLM's JSON answer into a list of change dicts; raises LLMError on any mismatch."""
+    if not isinstance(raw, str):
+        raise LLMError(f"LLM returned {type(raw).__name__} instead of a JSON string.")
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -158,7 +160,13 @@ def _openai_compatible_generate(prompt: str, known_files: set[str]) -> tuple[str
     try:
         response = httpx.post(f"{settings.llm_base_url}/chat/completions", headers=headers, json=body, timeout=120)
         response.raise_for_status()
-        content = response.json()["choices"][0]["message"]["content"]
+        payload = response.json()
+        message = payload["choices"][0]["message"]
+        content = message.get("content")
+        if not isinstance(content, str) or not content.strip():
+            # Refusals, reasoning-only replies, or truncation can all surface as None/empty content.
+            finish = payload["choices"][0].get("finish_reason", "unknown")
+            raise LLMError(f"LLM returned no usable content (finish_reason={finish}, keys={list(message.keys())}).")
     except httpx.HTTPStatusError as exc:
         raise LLMError(f"LLM API returned {exc.response.status_code}: {exc.response.text[:300]}") from exc
     except (httpx.HTTPError, KeyError, IndexError) as exc:
