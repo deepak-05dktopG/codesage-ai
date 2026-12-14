@@ -52,66 +52,66 @@ The whole system, in the order a task actually flows. If you want to understand 
 
 ### Indexing (once per repo)
 
-| # | File | Function | What happens |
-|---|------|----------|--------------|
-| 1 | `app/indexer.py` | `index_repo()` | Orchestrates: clone, pull latest, walk files, chunk, store, prune stale chunks |
-| 2 | `app/indexer.py` | `clone_repo()` | Clones to `repos/<repo_id>` (or reuses the existing clone) |
-| 3 | `app/indexer.py` | `pull_latest()` | Resets the clone to the remote default branch so re-index reflects upstream merges |
-| 4 | `app/indexer.py` | `iter_indexable_files()` | Walks the repo, skipping `.git`, `.venv`, binaries, lock files |
-| 5 | `app/chunker.py` | `chunk_file()` | Splits each file into chunks (see below) |
-| 6 | `app/chunker.py` | `is_text_file()` | Docs and configs (`README`, YAML, TOML...) become text chunks |
-| 7 | `app/chunker.py` | `_fixed_size_chunks()` | Fallback for unsupported languages and parse failures |
-| 8 | `app/indexer.py` | `_file_summary_chunk()` | One small "repo map" chunk per file, so the LLM can discover any file |
-| 9 | `app/store.py` | `add_chunks()` | Upserts into ChromaDB by content-hash ID (never duplicates) |
-| 10 | `app/store.py` | `get_collection()` | The **only** place in the codebase that opens ChromaDB |
-| 11 | `app/store.py` | `get_repo_chunk_index()` | Snapshots `{file: [chunk_ids]}` so re-indexing can detect deleted files |
-| 12 | `app/store.py` | `delete_ids()` | Prunes ghost chunks of files removed from the repo |
-| 13 | `app/indexer.py` | `unindex_repo()` | Full delete: removes the repo's chunks and its local clone |
-| 14 | `app/store.py` | `delete_repo_chunks()` | Deletes every chunk belonging to one repo (the CRUD "D") |
+| # | File | Function | What happens | Library / package |
+|---|------|----------|--------------|-------------------|
+| 1 | `app/indexer.py` | `index_repo()` | Orchestrates: clone, pull latest, walk files, chunk, store, prune stale chunks | our code |
+| 2 | `app/indexer.py` | `clone_repo()` | Clones to `repos/<repo_id>` (or reuses the existing clone) | **GitPython** (`git clone` wrapper) |
+| 3 | `app/indexer.py` | `pull_latest()` | Resets the clone to the remote default branch so re-index reflects upstream merges | GitPython (`git fetch/reset`) |
+| 4 | `app/indexer.py` | `iter_indexable_files()` | Walks the repo, skipping `.git`, `.venv`, binaries, lock files | **pathlib** (stdlib) |
+| 5 | `app/chunker.py` | `chunk_file()` | Splits each file into chunks (see below) | **tree-sitter** + **tree-sitter-language-pack** (AST parsing, 400+ grammars) |
+| 6 | `app/chunker.py` | `is_text_file()` | Docs and configs (`README`, YAML, TOML...) become text chunks | our rule table |
+| 7 | `app/chunker.py` | `_fixed_size_chunks()` | Fallback for unsupported languages and parse failures | our code |
+| 8 | `app/indexer.py` | `_file_summary_chunk()` | One small "repo map" chunk per file, so the LLM can discover any file | **hashlib** (stdlib, SHA-256 IDs) |
+| 9 | `app/store.py` | `add_chunks()` | Upserts into ChromaDB by content-hash ID (never duplicates) | **ChromaDB** (vector DB; auto-embeds documents) |
+| 10 | `app/store.py` | `get_collection()` | The **only** place in the codebase that opens ChromaDB | ChromaDB `PersistentClient` |
+| 11 | `app/store.py` | `get_repo_chunk_index()` | Snapshots `{file: [chunk_ids]}` so re-indexing can detect deleted files | ChromaDB `get(where=...)` |
+| 12 | `app/store.py` | `delete_ids()` | Prunes ghost chunks of files removed from the repo | ChromaDB `delete(ids=...)` |
+| 13 | `app/indexer.py` | `unindex_repo()` | Full delete: removes the repo's chunks and its local clone | **shutil** (stdlib rmtree) + ChromaDB |
+| 14 | `app/store.py` | `delete_repo_chunks()` | Deletes every chunk belonging to one repo (the CRUD "D") | ChromaDB metadata filter |
 
 ### Retrieval (per task)
 
-| # | File | Function | What happens |
-|---|------|----------|--------------|
-| 15 | `app/retriever.py` | `search()` | **The only retrieval entry point.** Hybrid search, k = total fused results |
-| 16 | `app/retriever.py` | `_vector_search()` | Semantic similarity via embeddings |
-| 17 | `app/retriever.py` | `_keyword_search()` | Exact-term matching (finds precise identifiers) |
-| 18 | `app/retriever.py` | `_fuse()` | Reciprocal-rank fusion of both result lists |
+| # | File | Function | What happens | Library / package |
+|---|------|----------|--------------|-------------------|
+| 15 | `app/retriever.py` | `search()` | **The only retrieval entry point.** Hybrid search, k = total fused results | our code |
+| 16 | `app/retriever.py` | `_vector_search()` | Semantic similarity via embeddings | ChromaDB `query(query_texts=...)` |
+| 17 | `app/retriever.py` | `_keyword_search()` | Exact-term matching (finds precise identifiers) | ChromaDB `get()` + pure Python matching |
+| 18 | `app/retriever.py` | `_fuse()` | Reciprocal-rank fusion of both result lists | pure Python (RRF algorithm) |
 
 ### Agent loop (per task)
 
-| # | File | Function | What happens |
-|---|------|----------|--------------|
-| 19 | `app/workflow.py` | `run_task()` | **The router:** scaffold mode for from-scratch or unrelated tasks, edit mode otherwise |
-| 20 | `app/workflow.py` | `_build_repo_map()` | Returns the file listing (for the LLM) plus exact paths (for validation) |
-| 21 | `app/llm.py` | `generate_change()` | Asks the LLM; returns a plan plus a LIST of changes, each `{mode, target_file, start_line, end_line, new_code}` |
-| 22 | `app/llm.py` | `_parse_change_response()` | Validates every change: real file, sane line range, safe path |
-| 23 | `app/workflow.py` | `apply_change()` | Edit mode: replaces the exact line range on a new branch (never fuzzy diffs) |
-| 24 | `app/workflow.py` | `_create_file()` | Create mode: writes a brand-new file, refuses overwrites |
-| 25 | `app/workflow.py` | `_delete_file()` | Delete mode: `git rm` + commit, refuses while the file is still referenced |
-| 26 | `app/workflow.py` | `_find_references()` | Scans the repo for imports of a doomed file (the deletion blast-radius check) |
-| 27 | `app/workflow.py` | `run_tests()` | Runs `pytest` inside the target repo |
-| 28 | `app/workflow.py` | `_branch_has_commits()` | Guarantees the PR will have a real diff |
-| 29 | `app/github_client.py` | `push_branch()` | Pushes the branch (token used in memory only, never stored) |
-| 30 | `app/github_client.py` | `create_pull_request()` | Opens the PR against the repo's default branch |
+| # | File | Function | What happens | Library / package |
+|---|------|----------|--------------|-------------------|
+| 19 | `app/workflow.py` | `run_task()` | **The router:** scaffold mode for from-scratch or unrelated tasks, edit mode otherwise | our code |
+| 20 | `app/workflow.py` | `_build_repo_map()` | Returns the file listing (for the LLM) plus exact paths (for validation) | pathlib |
+| 21 | `app/llm.py` | `generate_change()` | Asks the LLM; returns a plan plus a LIST of changes, each `{mode, target_file, start_line, end_line, new_code}` | **httpx** (HTTP client) → any OpenAI-compatible API |
+| 22 | `app/llm.py` | `_parse_change_response()` | Validates every change: real file, sane line range, safe path | **json** (stdlib) |
+| 23 | `app/workflow.py` | `apply_change()` | Edit mode: replaces the exact line range on a new branch (never fuzzy diffs) | GitPython (`git diff/commit`) |
+| 24 | `app/workflow.py` | `_create_file()` | Create mode: writes a brand-new file, refuses overwrites | pathlib + GitPython |
+| 25 | `app/workflow.py` | `_delete_file()` | Delete mode: `git rm` + commit, refuses while the file is still referenced | GitPython |
+| 26 | `app/workflow.py` | `_find_references()` | Scans the repo for imports of a doomed file (the deletion blast-radius check) | pathlib |
+| 27 | `app/workflow.py` | `run_tests()` | Runs `pytest` inside the target repo | **subprocess** (stdlib) |
+| 28 | `app/workflow.py` | `_branch_has_commits()` | Guarantees the PR will have a real diff | GitPython (`rev-list`) |
+| 29 | `app/github_client.py` | `push_branch()` | Pushes the branch (token used in memory only, never stored) | GitPython + token URL |
+| 30 | `app/github_client.py` | `create_pull_request()` | Opens the PR against the repo's default branch | **PyGithub** (GitHub REST API) |
 
 ### Scaffold mode (from-scratch builds, same `POST /tasks` door)
 
-| # | File | Function | What happens |
-|---|------|----------|--------------|
-| 31 | `app/workflow.py` | `run_scaffold()` | Generates a whole project: plan, then one file per LLM call, then tests and PR |
-| 32 | `app/workflow.py` | `_reset_to_default()` | Puts the clone clean on the remote default branch before scaffolding |
-| 33 | `app/workflow.py` | `_repo_has_commit()` | Refuses scaffolding a completely empty repository (git cannot branch from nothing) |
-| 34 | `app/llm.py` | `plan_scaffold()` | Architecture-first: ordered file list with purposes, max 15 files, paths validated |
-| 35 | `app/llm.py` | `generate_file()` | Generates one file's full content, aware of the files already written |
-| 36 | `app/llm.py` | `_json_llm_call()` | Shared JSON-mode call to any OpenAI-compatible provider |
+| # | File | Function | What happens | Library / package |
+|---|------|----------|--------------|-------------------|
+| 31 | `app/workflow.py` | `run_scaffold()` | Generates a whole project: plan, then one file per LLM call, then tests and PR | our code |
+| 32 | `app/workflow.py` | `_reset_to_default()` | Puts the clone clean on the remote default branch before scaffolding | GitPython |
+| 33 | `app/workflow.py` | `_repo_has_commit()` | Refuses scaffolding a completely empty repository (git cannot branch from nothing) | GitPython (`rev-parse --verify`) |
+| 34 | `app/llm.py` | `plan_scaffold()` | Architecture-first: ordered file list with purposes, max 15 files, paths validated | httpx → LLM (JSON mode) |
+| 35 | `app/llm.py` | `generate_file()` | Generates one file's full content, aware of the files already written | httpx → LLM (JSON mode) |
+| 36 | `app/llm.py` | `_json_llm_call()` | Shared JSON-mode call to any OpenAI-compatible provider | httpx + json |
 
 ### API layer
 
-| File | Endpoints |
-|------|-----------|
-| `app/main.py` | `POST /index`, `DELETE /index/{repo_id}?all=true`, `GET /search`, `POST /tasks`, `GET /health` |
-| `app/config.py` | All settings from `.env`. The only module that touches secrets |
+| File | Endpoints | Library / package |
+|------|-----------|-------------------|
+| `app/main.py` | `POST /index`, `DELETE /index/{repo_id}?all=true`, `GET /search`, `POST /tasks`, `GET /health` | **FastAPI** + **Pydantic** (typed models, validation) served by **Uvicorn** |
+| `app/config.py` | All settings from `.env`. The only module that touches secrets | **pydantic-settings** + **python-dotenv** |
 
 ---
 
