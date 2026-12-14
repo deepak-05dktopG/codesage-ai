@@ -11,7 +11,7 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 COLLECTION_NAME = "code_chunks"
- 
+
 
 class StoreError(Exception):
     """Raised when reading or writing the vector store fails."""
@@ -52,3 +52,16 @@ def get_by_id(chunk_id: str) -> dict[str, Any] | None:
     if not result["ids"]:
         return None
     return {"id": result["ids"][0], "text": result["documents"][0], "metadata": result["metadatas"][0]}
+
+
+def delete_repo_chunks(repo_id: str) -> int:
+    """Delete every stored chunk belonging to one repository; returns how many were removed."""
+    collection = get_collection()
+    result = collection.get(where={"repo_id": repo_id}, include=[])
+    ids = result["ids"]
+    if not ids:
+        logger.info("No stored chunks found for repo %s", repo_id)
+        return 0
+    collection.delete(ids=ids)
+    logger.info("Deleted %d chunks for repo %s", len(ids), repo_id)
+    return len(ids)

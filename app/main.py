@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.github_client import GitHubError
-from app.indexer import IndexerError, index_repo
+from app.indexer import IndexerError, index_repo, unindex_repo
 from app.retriever import RetrieverError, search
 from app.workflow import WorkflowError, run_task
 
@@ -18,14 +18,13 @@ app = FastAPI(title=settings.app_name)
 
 class IndexRequest(BaseModel):
     """Request body for POST /index."""
-
+  
     repo_url: str = Field(min_length=10)
     repo_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
 
 
 class TaskRequest(BaseModel):
     """Request body for POST /tasks."""
-
     repo_url: str = Field(min_length=10)
     repo_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     task: str = Field(min_length=5)
@@ -46,6 +45,21 @@ def index(request: IndexRequest) -> dict[str, object]:
     except IndexerError as exc:
         logger.error("Index endpoint failed: %s", exc)
         raise HTTPException(status_code=500, detail="Indexing failed") from exc
+
+
+@app.delete("/index/{repo_id}", status_code=200)
+def remove_index(repo_id: str, all: bool = Query(default=False)) -> dict[str, object]:
+    """Delete a repo's chunks and local clone; requires the explicit all=true flag (destructive)."""
+    if not all:
+        raise HTTPException(status_code=400, detail="This is a destructive action; pass all=true to confirm.")
+    try:
+        deleted = unindex_repo(repo_id)
+        if deleted == 0:
+            return {"repo_id": repo_id, "deleted_chunks": 0, "note": "repo not found in index"}
+        return {"repo_id": repo_id, "deleted_chunks": deleted}
+    except IndexerError as exc:
+        logger.error("Delete endpoint failed: %s", exc)
+        raise HTTPException(status_code=500, detail="Deletion failed") from exc
 
 
 @app.get("/search")

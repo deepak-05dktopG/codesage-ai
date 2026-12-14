@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import shutil
 from pathlib import Path
 from typing import Any, Callable
 
@@ -10,7 +11,7 @@ from git.exc import GitCommandError, InvalidGitRepositoryError, NoSuchPathError
 
 from app.chunker import SUPPORTED_LANGUAGES, chunk_file, is_text_file
 from app.config import settings
-from app.store import add_chunks
+from app.store import add_chunks, delete_repo_chunks
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,18 @@ def index_repo(repo_url: str, repo_id: str) -> int:
             total += add_chunks([summary])
     logger.info("Indexed repo %s: %d chunks stored", repo_id, total)
     return total
+
+
+def unindex_repo(repo_id: str) -> int:
+    """Remove a repository entirely: its stored chunks and its local clone; returns chunks deleted."""
+    deleted = delete_repo_chunks(repo_id)
+    repo_path = settings.repos_dir / repo_id
+    if repo_path.exists():
+        shutil.rmtree(repo_path, ignore_errors=True)
+        logger.info("Removed local clone at %s", repo_path)
+    else:
+        logger.info("No local clone found for repo %s", repo_id)
+    return deleted
 
 
 def _file_summary_chunk(file_path: Path, repo_path: Path) -> dict[str, Any] | None:

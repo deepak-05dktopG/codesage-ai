@@ -46,6 +46,8 @@ def run_task(repo_url: str, repo_id: str, task: str) -> dict[str, Any]:
         try:
             if result["mode"] == "create":
                 _create_file(repo_path, result["target_file"], result["new_code"], branch)
+            elif result["mode"] == "delete":
+                _delete_file(repo_path, result["target_file"], branch)
             else:
                 target = repo_path / result["target_file"]
                 apply_change(repo_path, target, result["start_line"], result["end_line"], result["new_code"], branch)
@@ -112,6 +114,46 @@ def _create_file(repo_path: Path, relative_path: str, content: str, branch_name:
     repo.git.commit("-m", f"feat: create {relative_path}")
     logger.info("Created new file %s on branch %s", relative_path, branch_name)
     return branch_name
+
+
+def _delete_file(repo_path: Path, relative_path: str, branch_name: str) -> str:
+    """Remove a file and commit the deletion on the agent branch, refusing when the file is still referenced."""
+    repo = Repo(repo_path.resolve())
+    target = (repo_path / relative_path).resolve()
+    if not target.is_relative_to(repo_path):
+        raise WorkflowError(f"Refusing to delete file outside the repo: {relative_path}")
+    if not target.is_file():
+        raise WorkflowError(f"Cannot delete {relative_path}: it does not exist in the repo.")
+    referencing = _find_references(repo_path, relative_path)
+    if referencing:
+        raise WorkflowError(f"Cannot delete {relative_path}: it is still referenced in {', '.join(referencing[:5])}. Update those files first, then delete it.")
+    if repo.is_dirty(untracked_files=False):
+        raise WorkflowError(f"Repo at {repo_path} has uncommitted changes; refusing to delete files on top.")
+    if branch_name not in [h.name for h in repo.heads]:
+        repo.git.checkout("-b", branch_name)
+    else:
+        repo.git.checkout(branch_name)
+    repo.git.rm(relative_path)
+    repo.git.commit("-m", f"chore: delete {relative_path}")
+    logger.info("Deleted file %s on branch %s", relative_path, branch_name)
+    return branch_name
+
+
+def _find_references(repo_path: Path, relative_path: str) -> list[str]:
+    """Find repo files that mention the doomed file's module or stem, so deletions never orphan imports."""
+    stem = Path(relative_path).stem
+    referencing: list[str] = []
+    for path in iter_indexable_files(repo_path):
+        candidate = path.relative_to(repo_path).as_posix()
+        if candidate == relative_path:
+            continue
+        try:
+            content = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if stem in content:
+            referencing.append(candidate)
+    return referencing
 
 
 def run_tests(repo_path: Path) -> str:

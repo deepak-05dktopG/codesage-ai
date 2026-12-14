@@ -12,12 +12,12 @@ logger = logging.getLogger(__name__)
 
 # The LLM must answer with exactly this JSON shape; anything else is a protocol error.
 RESPONSE_SCHEMA_HINT = """Respond with ONLY a JSON object (no markdown fences, no prose) with keys:
-  "mode": "edit" to change an existing file, or "create" to make a new file,
-  "target_file": relative path of the file to edit or create (must appear in the context or repo map),
+  "mode": "edit" to change an existing file, "create" to make a new file, or "delete" to remove a file,
+  "target_file": relative path of the file to edit, create or delete (must appear in the context or repo map),
   "plan": one short paragraph describing the change,
   "start_line": integer first line to replace (edit mode only, else 0),
   "end_line": integer last line to replace (edit mode only, else 0),
-  "new_code": the complete replacement code (edit) or full new file content (create)."""
+  "new_code": the complete replacement code (edit), full new file content (create), or empty string (delete)."""
 
 
 class LLMError(Exception):
@@ -68,7 +68,7 @@ def _parse_change_response(raw: str, known_files: set[str]) -> dict[str, Any]:
     for key in ("mode", "target_file", "plan", "new_code"):
         if key not in data:
             raise LLMError(f"LLM response missing required key: {key}")
-    if data["mode"] not in ("edit", "create"):
+    if data["mode"] not in ("edit", "create", "delete"):
         raise LLMError(f"LLM returned unknown mode: {data['mode']!r}")
     if known_files and data["target_file"] not in known_files and data["mode"] != "create":
         raise LLMError(f"LLM chose file {data['target_file']!r} which is not in the repository.")

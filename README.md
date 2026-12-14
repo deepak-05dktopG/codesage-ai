@@ -63,36 +63,38 @@ The whole system, in the order a task actually flows. If you want to understand 
 | 7 | `app/indexer.py` | `_file_summary_chunk()` | One small "repo map" chunk per file, so the LLM can discover any file |
 | 8 | `app/store.py` | `add_chunks()` | Upserts into ChromaDB by content-hash ID (never duplicates) |
 | 9 | `app/store.py` | `get_collection()` | The **only** place in the codebase that opens ChromaDB |
+| 10 | `app/indexer.py` | `unindex_repo()` | Full delete: removes the repo's chunks and its local clone |
+| 11 | `app/store.py` | `delete_repo_chunks()` | Deletes every chunk belonging to one repo (the CRUD "D") |
 
 ### Retrieval (per task)
 
 | # | File | Function | What happens |
 |---|------|----------|--------------|
-| 10 | `app/retriever.py` | `search()` | **The only retrieval entry point.** Hybrid search, k = total fused results |
-| 11 | `app/retriever.py` | `_vector_search()` | Semantic similarity via embeddings |
-| 12 | `app/retriever.py` | `_keyword_search()` | Exact-term matching (finds precise identifiers) |
-| 13 | `app/retriever.py` | `_fuse()` | Reciprocal-rank fusion of both result lists |
+| 12 | `app/retriever.py` | `search()` | **The only retrieval entry point.** Hybrid search, k = total fused results |
+| 13 | `app/retriever.py` | `_vector_search()` | Semantic similarity via embeddings |
+| 14 | `app/retriever.py` | `_keyword_search()` | Exact-term matching (finds precise identifiers) |
+| 15 | `app/retriever.py` | `_fuse()` | Reciprocal-rank fusion of both result lists |
 
 ### Agent loop (per task)
 
 | # | File | Function | What happens |
 |---|------|----------|--------------|
-| 14 | `app/workflow.py` | `run_task()` | The full loop: retrieve, plan, apply, test, retry, PR |
-| 15 | `app/workflow.py` | `_build_repo_map()` | Lists every file so the LLM picks real paths (or proposes new ones) |
-| 16 | `app/llm.py` | `generate_change()` | Asks the LLM; returns strict JSON: `{mode, target_file, plan, start_line, end_line, new_code}` |
-| 17 | `app/llm.py` | `_parse_change_response()` | Validates the answer: real file, sane line range, safe path |
-| 18 | `app/workflow.py` | `apply_change()` | Replaces the exact line range on a new branch (never fuzzy diffs) |
-| 19 | `app/workflow.py` | `_create_file()` | Create-mode: writes a brand-new file, refuses overwrites |
-| 20 | `app/workflow.py` | `run_tests()` | Runs `pytest` inside the target repo |
-| 21 | `app/workflow.py` | `_branch_has_commits()` | Guarantees the PR will have a real diff |
-| 22 | `app/github_client.py` | `push_branch()` | Pushes the branch (token used in memory only, never stored) |
-| 23 | `app/github_client.py` | `create_pull_request()` | Opens the PR against the repo's default branch |
+| 16 | `app/workflow.py` | `run_task()` | The full loop: retrieve, plan, apply, test, retry, PR |
+| 17 | `app/workflow.py` | `_build_repo_map()` | Lists every file so the LLM picks real paths (or proposes new ones) |
+| 18 | `app/llm.py` | `generate_change()` | Asks the LLM; returns strict JSON: `{mode, target_file, plan, start_line, end_line, new_code}` |
+| 19 | `app/llm.py` | `_parse_change_response()` | Validates the answer: real file, sane line range, safe path |
+| 20 | `app/workflow.py` | `apply_change()` | Replaces the exact line range on a new branch (never fuzzy diffs) |
+| 21 | `app/workflow.py` | `_create_file()` | Create-mode: writes a brand-new file, refuses overwrites |
+| 22 | `app/workflow.py` | `run_tests()` | Runs `pytest` inside the target repo |
+| 23 | `app/workflow.py` | `_branch_has_commits()` | Guarantees the PR will have a real diff |
+| 24 | `app/github_client.py` | `push_branch()` | Pushes the branch (token used in memory only, never stored) |
+| 25 | `app/github_client.py` | `create_pull_request()` | Opens the PR against the repo's default branch |
 
 ### API layer
 
 | File | Endpoints |
 |------|-----------|
-| `app/main.py` | `POST /index`, `GET /search`, `POST /tasks`, `GET /health` |
+| `app/main.py` | `POST /index`, `DELETE /index/{repo_id}?all=true`, `GET /search`, `POST /tasks`, `GET /health` |
 | `app/config.py` | All settings from `.env`. The only module that touches secrets |
 
 ---
