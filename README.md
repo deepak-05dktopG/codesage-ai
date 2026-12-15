@@ -62,8 +62,8 @@ The whole system, in the order a task actually flows. If you want to understand 
 | 6 | `app/chunker.py` | `is_text_file()` | Docs and configs (`README`, YAML, TOML...) become text chunks | Pure Python. Just checks the file ending against a list we defined; no library needed |
 | 7 | `app/chunker.py` | `_fixed_size_chunks()` | Fallback for unsupported languages and parse failures | Pure Python. Splits the file every N lines so that files the parser cannot handle are still searchable instead of being silently skipped |
 | 8 | `app/indexer.py` | `_file_summary_chunk()` | One small "repo map" chunk per file, so the LLM can discover any file | **hashlib** (built-in). hashlib computes the SHA-256 hash we use as the chunk's unique ID, so identical content always gets the same ID |
-| 9 | `app/store.py` | `add_chunks()` | Upserts into ChromaDB by content-hash ID (never duplicates) | **ChromaDB**. An open-source vector database. When we give it text, it also converts that text into embedding vectors automatically, and its `upsert` command means "insert new, or update if the ID already exists" |
-| 10 | `app/store.py` | `get_collection()` | The **only** place in the codebase that opens ChromaDB | **ChromaDB `PersistentClient`**. Opens a database saved on disk (in `chroma_db/`) instead of in memory, so the index survives server restarts |
+| 9 | `app/store.py` | `add_chunks()` | Upserts into ChromaDB by content-hash ID (never duplicates) | **ChromaDB**. An open-source vector database. Its `upsert` command means "insert new, or update if the ID already exists". Text is embedded by the model you set in `.env` (see row 10), not by a built-in default |
+| 10 | `app/store.py` | `get_collection()` | The **only** place in the codebase that opens ChromaDB | **ChromaDB `PersistentClient`** (database saved on disk in `chroma_db/`, so the index survives restarts) + **sentence-transformers** through Chroma's `SentenceTransformerEmbeddingFunction`. The embedding model comes strictly from `EMBEDDING_MODEL` in `.env`; if it is missing or invalid the store raises an error instead of silently using a default, because the index and every query must be embedded by the same model |
 | 11 | `app/store.py` | `get_repo_chunk_index()` | Snapshots `{file: [chunk_ids]}` so re-indexing can detect deleted files | **ChromaDB** metadata filter (`get(where=...)`). Asks the database for only the chunks of one repo, without loading their text |
 | 12 | `app/store.py` | `delete_ids()` | Prunes ghost chunks of files removed from the repo | **ChromaDB** `delete(ids=...)`. Removes chunks by their exact IDs |
 | 13 | `app/indexer.py` | `unindex_repo()` | Full delete: removes the repo's chunks and its local clone | **shutil** (built-in) for deleting the folder tree, plus ChromaDB for the chunks |
@@ -82,7 +82,7 @@ The whole system, in the order a task actually flows. If you want to understand 
 
 | # | File | Function | What happens | Library used and why |
 |---|------|----------|--------------|----------------------|
-| 19 | `app/workflow.py` | `run_task()` | **The router:** scaffold mode for from-scratch or unrelated tasks, edit mode otherwise | Pure Python. Decides which path the task takes based on whether retrieval found related code |
+| 19 | `app/workflow.py` | `run_task()` | **The router:** scaffold mode when the repo is not indexed yet or no indexed code relates to the task, edit mode otherwise | Pure Python. Decides which path the task takes based on whether retrieval found related code |
 | 20 | `app/workflow.py` | `_build_repo_map()` | Returns the file listing (for the LLM) plus exact paths (for validation) | **pathlib**. Walks the files and reads just enough of each to count lines |
 | 21 | `app/llm.py` | `generate_change()` | Asks the LLM; returns a plan plus a LIST of changes, each `{mode, target_file, start_line, end_line, new_code}` | **httpx**. A library for sending HTTP requests. LLM providers (Groq, OpenRouter, OpenAI...) are reached over HTTP, so we POST our prompt to their API URL. httpx is used instead of the `requests` library because it also supports async and has cleaner timeouts |
 | 22 | `app/llm.py` | `_parse_change_response()` | Validates every change: real file, sane line range, safe path | **json** (built-in). The LLM is instructed to answer in JSON; this checks the answer is valid JSON and every field is sensible before we touch any file |
@@ -159,6 +159,7 @@ uvicorn app.main:app --reload
 | `LLM_BASE_URL` | Groq: `https://api.groq.com/openai/v1` - OpenRouter: `https://openrouter.ai/api/v1` |
 | `LLM_MODEL` | Groq: `llama-3.3-70b-versatile` - OpenRouter free: `qwen/qwen3-coder:free` |
 | `LLM_API_KEY` | Your provider's console (Groq: console.groq.com, OpenRouter: openrouter.ai/keys) |
+| `EMBEDDING_MODEL` | Any Hugging Face sentence-transformers model, e.g. `all-MiniLM-L6-v2` (fast) or `BAAI/bge-small-en-v1.5` (accurate). Mandatory: the app refuses to run without it and never falls back to a default, because index and query embeddings must come from the same model. If you change it, delete `chroma_db/` and re-index |
 
 ### First task, end to end
 
@@ -179,12 +180,21 @@ uvicorn app.main:app --reload
 
 ### Example tasks that work well
 
+All through the same `POST /tasks` endpoint; the agent picks edit mode or scaffold mode automatically.
+
+Edit mode (code related to the task already exists in the repo):
+
 - "Add input validation to the signup function"
 - "Fix the bug where an expired token is not refreshed"
 - "Add a rate limiter to the public endpoints"
 - "Rename `fetch_data` to `fetch_records` and update all callers in this file"
-- "Create a CONTRIBUTING.md explaining how to submit changes"
+- "Delete `deprecated_helper.py`, it is no longer used"
 - "Add docstrings to every public function in `utils.py`"
+
+Scaffold mode (from-scratch builds; routed automatically when no indexed code relates to the task):
+
+- "Create a React.js todo list application with components, state management and styling"
+- "Create a Python CLI weather app with tests and a README"
 
 ---
 
@@ -208,7 +218,9 @@ chroma_db/           # vector data (git-ignored, rebuildable)
 
 ## Known limits (honest list)
 
-- The index is a snapshot. Re-index after the repo changes on GitHub
+- The index is a snapshot. Re-index after the repo changes on GitHub (re-indexing pulls the latest and prunes chunks of deleted files)
+- Changing `EMBEDDING_MODEL` requires deleting `chroma_db/` and re-indexing; vectors from different models cannot be mixed
 - Keyword search scans the full collection (fine for a few thousand chunks; swap in a real text index at scale)
 - Target repos need Python tests for the retry loop to have teeth
+- Scaffold mode cannot start from a completely empty repository; add one commit (e.g. a README) on GitHub first
 - No background jobs yet: a long task holds its HTTP request open
