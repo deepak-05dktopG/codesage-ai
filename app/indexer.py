@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from git import Repo
 from git.exc import GitCommandError, InvalidGitRepositoryError, NoSuchPathError
-
+ 
 from app.chunker import SUPPORTED_LANGUAGES, chunk_file, is_text_file
 from app.config import settings
 from app.store import add_chunks, delete_ids, delete_repo_chunks, get_repo_chunk_index

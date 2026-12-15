@@ -100,3 +100,6 @@ Developer context: Windows, fresher-friendly code, step-by-step and easy to veri
 - Briefly explain why a pattern, query or fix is used.
 - Do not add dependencies or files beyond the task.
 - When there is a better production alternative, mention it in one or two lines.
+
+
+***You have to reply briefly and concise way instead of over explain until i ask***

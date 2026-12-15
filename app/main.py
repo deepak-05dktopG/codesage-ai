@@ -62,7 +62,6 @@ def remove_index(repo_id: str, all: bool = Query(default=False)) -> dict[str, ob
         logger.error("Delete endpoint failed: %s", exc)
         raise HTTPException(status_code=500, detail="Deletion failed") from exc
 
-
 @app.get("/search")
 def search_code(
     query: str = Query(min_length=1),
@@ -76,7 +75,7 @@ def search_code(
         logger.error("Search endpoint failed: %s", exc)
         raise HTTPException(status_code=500, detail="Search failed") from exc
 
-
+ 
 @app.post("/tasks", status_code=201)
 def create_task(request: TaskRequest) -> dict[str, object]:
     """Run the agent loop for a task: scaffold mode for from-scratch builds, edit mode for changes to indexed code."""
